@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Meitou.Simulation;
+using Meitou.Simulation.Movement;
 using Meitou.Simulation.Navigation;
 using MeitouPathTelemetry.Core;
 using MeitouPathTelemetry.Probes;
@@ -97,34 +98,19 @@ static class ProbeTests
         {
             var log = new List<string>();
             ProbeSet.Install(new Harmony("tests.real"), log.Add);
-            string game = Path.GetFileName(Environment.CurrentDirectory.TrimEnd('/')); // the tests run in the game version's folder
-            bool roads = game is "0.38.1" or "0.40.0"; // the road-route request entries (the same IL on both)
+            string game = typeof(NavQuery).Assembly.GetName().Version!.ToString(3);
             foreach (var p in ProbeSet.All)
             {
-                if (p == ProbeSet.ContinueRoad && !roads && game.StartsWith("0.3"))
-                {
-                    c.Equal(ProbeState.NotInVersion, p.State, $"{p.Name}: not in {game}");
-                    continue;
-                }
                 c.Equal(ProbeState.Active, p.State, $"{p.Name} ({p.Target}) {p.Detail}");
                 c.That(p.Il > Probe.InlineLimit && p.Detail == $"IL {p.Il} bytes", $"{p.Name} IL over {Probe.InlineLimit}", p.Detail);
             }
-            int expected = ProbeSet.All.Count(p => p.State != ProbeState.NotInVersion);
-            c.That(log.Any(l => l.Contains($"probes: {expected} of {expected} active")), "logged all active", string.Join(" | ", log));
+            c.That(log.Any(l => l.Contains($"probes: {ProbeSet.All.Length} of {ProbeSet.All.Length} active")), "logged all active", string.Join(" | ", log));
             c.That(ProbeSet.RequestsNotMeasured is null && !log.Any(l => l.Contains("not measured")), "path requests measured");
-            if (roads)
-            {
-                c.That(ProbeSet.FindPath.Parameters.Length == 4 && ProbeSet.FindPath.UsedVersions == "0.38.1, 0.40.0", $"{game}: find-path on the "
-                    + "internal FindPath(from, to, agent, road)", ProbeSet.FindPath.Target);
-                c.That(ProbeSet.FindPath.Tried.Count == 1 && ProbeSet.FindPath.Tried[0].Contains("may be inlined"), "the forwarder not taken, and why",
-                    string.Join("; ", ProbeSet.FindPath.Tried));
-            }
-            else if (game.StartsWith("0.3"))
-                c.That(ProbeSet.FindPath.Parameters.Length == 3 && ProbeSet.FindPath.Tried.Count == 0, $"{game}: find-path on FindPath(from, to, agent)");
-            bool known = game is "0.33.0" or "0.34.0" or "0.35.0" or "0.37.0" or "0.38.1" or "0.40.0";
-            c.That(ProbeSet.Checked(game) == known, $"{game}: checked versions known");
-            c.That(ProbeSet.Checked("0.40.0+9283aa4") && !ProbeSet.Checked("0.41.0") && !ProbeSet.Checked("0.36.0"), "a build suffix ignored, "
-                + "unchecked versions named");
+            c.That(SquadReader.Why is null && !log.Any(l => l.Contains("squad routes")), "squad routes can be read", SquadReader.Why);
+            var can = typeof(BlockReader).GetField("s_canCut", BindingFlags.NonPublic | BindingFlags.Static)!;
+            c.That(can.GetValue(null) is not null, "the game's CanCut found for the block details");
+            c.That(ProbeSet.Checked(game) == (game == "0.61.0"), $"{game}: checked versions known");
+            c.That(ProbeSet.Checked("0.61.0+9283aa4") && !ProbeSet.Checked("0.60.0"), "a build suffix ignored, unchecked versions named");
             var table = Report.ProbeTable(game);
             c.That(table[1].Contains(ProbeSet.Checked(game) ? "checked on" : "not checked"), "the table says whether the version was checked", table[1]);
             c.That(table.Count >= ProbeSet.All.Length + 2 && table.Any(l => l.Contains("find-path") && l.Contains(ProbeSet.FindPath.Il.ToString())),
@@ -144,6 +130,50 @@ static class ProbeTests
             c.That(off.Points.SequenceEqual(on.Points) && off.Found == on.Found && off.Exact == on.Exact, "same answer");
             c.Equal(1L, Telemetry.Session.Paths, "counted once");
             c.Equal(1L, Telemetry.Session.ByReach[(int)Reach.Short].Count, "as short");
+        }),
+        ("squad routes: a request's kind is read from its squad route's plan", c =>
+        {
+            const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var property = typeof(PathRequest).GetProperty("Squad", any)!;
+            var route = property.PropertyType;
+            (RouteKind, bool) Of(string? plan, string? flag)
+            {
+                object squad = RuntimeHelpers.GetUninitializedObject(route);
+                if (plan is not null)
+                {
+                    var type = route.Assembly.GetType("Meitou.Simulation.Movement.GroupTravel." + plan)!;
+                    object p = RuntimeHelpers.GetUninitializedObject(type);
+                    if (flag is not null) type.GetField(flag, any)!.SetValue(p, true);
+                    route.GetField("<Plan>k__BackingField", any)!.SetValue(squad, p);
+                }
+                object request = default(PathRequest);
+                typeof(PathRequest).GetField("<Squad>k__BackingField", any)!.SetValue(request, squad);
+                return SquadReader.Read((PathRequest)request);
+            }
+            c.Equal((RouteKind.Alone, false), SquadReader.Read(default), "no squad route");
+            c.Equal((RouteKind.Shared, false), Of(null, null), "no plan");
+            c.Equal((RouteKind.Leader, false), Of("LeadPlan", null), "a leader");
+            c.Equal((RouteKind.Leader, true), Of("LeadPlan", "Alone"), "a leader by itself");
+            c.Equal((RouteKind.Other, false), Of("ShortcutPlan", null), "another plan");
+            c.Equal((RouteKind.Follower, false), Of("FollowPlan", null), "a follower");
+            c.Equal((RouteKind.Follower, true), Of("FollowPlan", "Own"), "a follower on its own way");
+            c.Equal((RouteKind.Follower, true), Of("FollowPlan", "Alone"), "a follower by itself");
+        }),
+        ("other mods: another mod's patch on navigation code is listed with its owner, this mod's own and patches elsewhere are not", c =>
+        {
+            c.That(OtherMods.Read(out string? why) is { Count: 0 }, "only this mod's own so far", why);
+            var other = new Harmony("someone.else");
+            var target = typeof(NavQuery).GetMethod("RunSearch", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!;
+            var postfix = new HarmonyMethod(typeof(Targets).GetMethod(nameof(Targets.Postfix)));
+            other.Patch(target, postfix: postfix);
+            other.Patch(typeof(Targets).GetMethod(nameof(Targets.TinyKept)), postfix: postfix);
+            var found = OtherMods.Read(out _)!;
+            c.That(found.Count == 1 && found[0].Owner == "someone.else" && found[0].Kinds == "postfix" && found[0].Method.StartsWith("NavQuery.RunSearch("),
+                "the one patch", string.Join("; ", found));
+            string text = Report.Text(new Session(), new Report.Context("0.61.0", "0.5.0", (0, 0, 0), "test"));
+            c.That(text.Contains("Other mods patch the game's pathfinding: someone.else (1 methods)") && text.Contains("  someone.else:"), "in the report");
+            other.UnpatchAll("someone.else");
+            c.That(OtherMods.Read(out _) is { Count: 0 }, "gone again");
         }),
         ("real probes: a patch body that meets bad input catches it and counts a fault", c =>
         {

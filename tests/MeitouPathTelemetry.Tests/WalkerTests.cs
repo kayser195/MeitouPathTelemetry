@@ -90,11 +90,9 @@ namespace MeitouPathTelemetry.Tests
                 var session = new Session();
                 session.AddWalkerSnapshot(Running(1, 0, 0).At(0));
                 session.AddWalkerSnapshot(Running(9000, 10, 50).At(5));
-                var context = new Report.Context("0.40.0", "0.4.2", (0, 0, 0), "test", null, Running(12000, 12, 60).At(7));
+                var context = new Report.Context("0.61.0", "0.5.0", (0, 0, 0), "test", Running(12000, 12, 60).At(7));
                 string text = Report.Text(session, context);
                 c.That(text.Contains("  Walker fixes: running (tick 12,000), world uses 4 of 4; acted: back-off 12"), "summary line");
-                int guards = text.IndexOf("  Engine guards: ", StringComparison.Ordinal), walkers = text.IndexOf("  Walker fixes: running", StringComparison.Ordinal);
-                c.That(guards >= 0 && walkers > guards && text[guards..walkers].Count(ch => ch == '\n') == 1, "next to the engine guards line");
                 c.That(text.Contains("== Walker fixes (MeitouPathfinding, read by reflection; counters since the game started)"), "the section");
                 c.That(text.Contains("  at session start: Walker fixes: running (tick 1)"), "at session start");
                 c.That(text.Contains("    back-off: on; acted 12; provisional 3, asksHeld 60"), "the fix line");
@@ -108,7 +106,7 @@ namespace MeitouPathTelemetry.Tests
                     c.Equal(5, wf.GetProperty("snapshots")[1].GetProperty("gameMinute").GetInt32(), "json: a snapshot's game minute");
                     c.That(wf.TryGetProperty("readerFaults", out _), "json: reader faults");
                 }
-                var empty = Report.Text(new Session(), new Report.Context("0.40.0", "0.4.2", (0, 0, 0), "test"));
+                var empty = Report.Text(new Session(), new Report.Context("0.61.0", "0.5.0", (0, 0, 0), "test"));
                 c.That(empty.Contains("  Walker fixes: not read yet") && empty.Contains("  at session start: Walker fixes: not read yet"), "nothing read yet");
                 for (int i = 0; i < Session.MaxWalkerSnapshots + 5; i++) session.AddWalkerSnapshot(Running(i, i, i).At(i));
                 c.Equal(Session.MaxWalkerSnapshots, session.WalkerSnapshots.Count, "bounded");

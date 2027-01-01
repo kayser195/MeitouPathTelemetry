@@ -18,7 +18,7 @@ static class Program
     static int Main(string[] args)
     {
         string game = Options.Value(args, "--game") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".local/share/Meitou/versions/0.35.0");
+            ".local/share/Meitou/versions/0.61.0");
         game = Path.GetFullPath(game);
         Environment.SetEnvironmentVariable("PATHBENCH_GAME", game);
         // The game's assemblies are not copied next to the harness: they load from the release folder, as the game loads them.

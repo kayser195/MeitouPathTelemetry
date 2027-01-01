@@ -28,7 +28,7 @@ static class ProbeSet
     /// The MeitouClient versions the probe targets were checked on (IL diff, tests and the mod check). On another version the probes still resolve
     /// by name and parameter types, and the report says the version was not checked.
     /// </summary>
-    public const string CheckedOn = "0.33.0, 0.34.0, 0.35.0, 0.37.0, 0.38.1, 0.40.0";
+    public const string CheckedOn = "0.61.0";
 
     /// <summary>Whether <paramref name="gameVersion"/> (as "major.minor.patch", any build suffix ignored) is one of <see cref="CheckedOn"/>.</summary>
     public static bool Checked(string gameVersion)
@@ -39,23 +39,30 @@ static class ProbeSet
     const string Mov = "Meitou.Simulation.Movement.";
 
     /// <summary>
-    /// A path request: NavmeshWalkability.FindPath(from, to, agent) up to 0.37.0; from 0.38.1 that one is an 11-byte forwarder (inlined, so a
-    /// patch on it never runs) and the request's work is in the internal FindPath(from, to, agent, road), which every request reaches (0.40.0:
-    /// the same method, the same IL).
+    /// A path request: every request reaches the internal FindPath(from, to, agent, road); FindPath(from, to, agent) only forwards to it and is
+    /// small enough to be inlined, so a patch there might never run.
     /// </summary>
-    public static readonly Probe FindPath = new("find-path", Nav + "NavmeshWalkability", "FindPath", ["Vector3", "Vector3", "NavAgent"])
-    {
-        Versions = "0.33.0-0.37.0",
-        Alternatives = [(Nav + "NavmeshWalkability", "FindPath", ["Vector3", "Vector3", "NavAgent", "List`1"], "0.38.1, 0.40.0")],
-    };
+    public static readonly Probe FindPath = new("find-path", Nav + "NavmeshWalkability", "FindPath", ["Vector3", "Vector3", "NavAgent", "List`1"]);
 
     /// <summary>
-    /// The other request entry from 0.38.1 (0.40.0: the same IL): the next legs of a road route the walker already follows (PathService asks it
-    /// before FindPath). Not in earlier versions.
+    /// The other request entry: the next legs of a road route the walker already follows (PathService asks it before FindPath).
     /// </summary>
     public static readonly Probe ContinueRoad = new("continue-road", Nav + "NavmeshWalkability", "ContinueRoad",
-        ["Vector3", "Vector3", "RoadWaypoint[]", "Int32", "RoadExitProof", "NavAgent"]) { Versions = "0.38.1, 0.40.0", Optional = true };
-    public static readonly Probe Search = new("search", Nav + "NavQuery", "Search", ["CorridorSearch&", "NavRef", "Boolean", "Int64"]);
+        ["Vector3", "Vector3", "RoadWaypoint[]", "Int32", "RoadExitProof", "NavAgent"]);
+
+    /// <summary>
+    /// One whole corridor search. NavQuery.Search below it runs up to three times for one search (a short first try, then along or without the
+    /// plan of squares), so it is this method that counts as one; the polygons and the plan's own work are in the scratch it leaves behind.
+    /// </summary>
+    public static readonly Probe Search = new("search", Nav + "NavQuery", "RunSearch",
+        ["NavRef", "Vector3", "NavRef", "Vector3", "NavAgent", "String", "Int64", "GateSearchCache", "SearchScratch&"]);
+
+    /// <summary>
+    /// The nearest way toward a goal a plan of squares found shut off. The game books the search before it a second time here (it puts that
+    /// search's result back with the method that also counts), so NavQuery.Stats is this much higher than the searches run.
+    /// </summary>
+    public static readonly Probe BookedTwice = new("planned-partial", Nav + "NavQuery", "PlannedPartial",
+        ["SearchScratch", "SquarePlan", "NavRef", "Vector3", "NavAgent"]);
     public static readonly Probe Remembered = new("unreachable-memory", Nav + "NavmeshWalkability", "Remembered",
         ["NavWorld", "Vector3", "Vector3", "NavAgent", "Nullable`1", "Int32"]);
     public static readonly Probe Blocked = new("blocked-repath", Mov + "MovementSystem", "AsksAgainBlocked", ["World", "CharacterHot&", "CharacterCold"]);
@@ -66,29 +73,26 @@ static class ProbeSet
     public static readonly Probe UnderEnd = new("under-path-end", Mov + "MovementSystem", "LeftUnderEnd",
         ["World", "Int32", "CharacterHot&", "CharacterCold", "StepState&"]);
     public static readonly Probe NoPath = new("no-path", Mov + "MovementSystem", "NoPathFound", ["World", "Int32", "CharacterHot&", "CharacterCold", "Boolean"]);
-    public static readonly Probe GateSearch = new("gate-search", Nav + "GateCodeFlood", "Search", ["Vector3", "Vector3", "HashSet`1"]);
+    public static readonly Probe GateSearch = new("gate-search", Nav + "GateCodeFlood", "Search", ["NavRef", "Vector3", "NavRef", "Vector3", "HashSet`1"]);
     public static readonly Probe GatePass = new("gate-pass", Nav + "NavSystem", "LabelGates", []);
 
     /// <summary>
     /// The path service answering one request (<c>PathService.Answer</c>, on the path thread, or inside <c>Submit</c> when paths are synchronous):
     /// the request's character, so the request probes know who asked.
     /// </summary>
-    public static readonly Probe PathAnswer = new("path-answer", Mov + "PathService", "Answer", ["PathRequest"])
-    {
-        Alternatives = [(Mov + "PathService", "AnswerOrNone", ["PathRequest"], "fallback")],
-    };
+    public static readonly Probe PathAnswer = new("path-answer", Mov + "PathService", "Answer", ["PathRequest"]);
 
     /// <summary>The movement system submitting a walker's path request (main thread): who it is, the queue after it, and repath resubmits.</summary>
     public static readonly Probe SubmitPath = new("submit-path", Mov + "MovementSystem", "SubmitPath", ["World", "Int32", "CharacterHot&", "CharacterCold"]);
 
     /// <summary>A repath command (<c>MovementSystem.Repath</c>, from the client's navmesh streamer): which walkers it marked to ask again.</summary>
-    public static readonly Probe Repath = new("repath", Mov + "MovementSystem", "Repath", ["CharacterTable", "RepathCommand"]);
+    public static readonly Probe Repath = new("repath", Mov + "MovementSystem", "Repath", ["World", "RepathCommand"]);
 
     /// <summary>
     /// Every probe, in report order.
     /// </summary>
     public static readonly Probe[] All =
-        [FindPath, ContinueRoad, Search, Remembered, Blocked, GaveUp, Held, Dropped, UnderEnd, NoPath, GateSearch, GatePass, PathAnswer, SubmitPath, Repath];
+        [FindPath, ContinueRoad, Search, BookedTwice, Remembered, Blocked, GaveUp, Held, Dropped, UnderEnd, NoPath, GateSearch, GatePass, PathAnswer, SubmitPath, Repath];
 
     /// <summary>The probes that count path requests (requests are measured when one of them is active).</summary>
     public static readonly Probe[] RequestProbes = [FindPath, ContinueRoad];
@@ -113,9 +117,9 @@ static class ProbeSet
     public static float FollowerNear { get; private set; } = 50;
 
     /// <summary>
-    /// Reads the iteration count out of <c>NavQuery.Search</c>'s boxed (Node?, Node, int) result without boxing again.
+    /// Reads the polygons of the search this thread just ran (<c>NavQuery</c>'s per-thread scratch, its <c>Iterations</c>).
     /// </summary>
-    static Func<object, int>? s_iterations;
+    static Func<int>? s_iterations;
 
     static bool s_installed;
 
@@ -128,6 +132,9 @@ static class ProbeSet
         if (s_installed) return;
         s_installed = true;
 
+        OtherMods.OwnId = harmony.Id;
+        SquadReader.Prepare();
+        if (SquadReader.Why is { } noSquads) log($"squad routes not read: {noSquads}");
         var sim = typeof(NavmeshWalkability).Assembly;
         s_maxIterations = Constant(typeof(NavQuery), "MaxIterations", s_maxIterations);
         s_blockedLimit = Constant(typeof(MovementSystem), "BlockedRepathLimit", s_blockedLimit);
@@ -145,6 +152,7 @@ static class ProbeSet
         Patch(harmony, sim, ContinueRoad, prefix: own.GetMethod(nameof(FindPathPrefix), Flags),
             finalizer: own.GetMethod(nameof(ContinueRoadFinalizer), Flags));
         Patch(harmony, sim, Search, postfix: own.GetMethod(nameof(SearchPostfix), Flags), prepare: PrepareSearch);
+        Patch(harmony, sim, BookedTwice, postfix: own.GetMethod(nameof(BookedTwicePostfix), Flags), prepare: PrepareSearch);
         Patch(harmony, sim, Remembered, postfix: own.GetMethod(nameof(RememberedPostfix), Flags));
         Patch(harmony, sim, Blocked, postfix: own.GetMethod(nameof(BlockedPostfix), Flags));
         Patch(harmony, sim, GaveUp, postfix: own.GetMethod(nameof(GaveUpPostfix), Flags));
@@ -196,21 +204,27 @@ static class ProbeSet
         type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetRawConstantValue() is int v ? v : fallback;
 
     /// <summary>
-    /// Builds the reader of Search's iteration count: the result is a ValueTuple whose third field is an int.
+    /// Builds the reader of the last search's polygon count: the private per-thread <c>NavQuery.s_searchScratch</c> and its <c>Iterations</c>.
     /// </summary>
     static string? PrepareSearch(MethodInfo target)
     {
-        var tuple = target.ReturnType;
-        var item3 = tuple.GetField("Item3");
-        if (!tuple.IsValueType || item3?.FieldType != typeof(int)) return $"result {tuple.Name} has no int Item3";
+        const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        var scratch = typeof(NavQuery).GetField("s_searchScratch", any);
+        var iterations = scratch?.FieldType.GetField("Iterations", any);
+        if (scratch is not { IsStatic: true } || iterations?.FieldType != typeof(int)) return "NavQuery.s_searchScratch has no int Iterations";
 
-        var dm = new DynamicMethod("SearchIterations", typeof(int), [typeof(object)], typeof(ProbeSet).Module, skipVisibility: true);
+        var dm = new DynamicMethod("SearchIterations", typeof(int), [], typeof(NavQuery).Module, skipVisibility: true);
         var il = dm.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Unbox, tuple);
-        il.Emit(OpCodes.Ldfld, item3);
+        var none = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, scratch);
+        il.Emit(OpCodes.Brfalse, none);
+        il.Emit(OpCodes.Ldsfld, scratch);
+        il.Emit(OpCodes.Ldfld, iterations);
         il.Emit(OpCodes.Ret);
-        s_iterations = dm.CreateDelegate<Func<object, int>>();
+        il.MarkLabel(none);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        s_iterations = dm.CreateDelegate<Func<int>>();
         return null;
     }
 
@@ -305,14 +319,23 @@ static class ProbeSet
     /// <summary>Who the path request being answered on this thread is for (set by the path-answer probe; null outside the path service).</summary>
     [ThreadStatic] static WhoInfo? t_who;
 
-    static void AnswerPrefix(PathRequest __0, out bool __state)
+    /// <summary>The request being answered on this thread: whether one is, its searches and their polygons, wherever they ran from.</summary>
+    [ThreadStatic] static bool t_answering;
+
+    [ThreadStatic] static int t_answerSearches;
+    [ThreadStatic] static long t_answerPolygons;
+
+    static void AnswerPrefix(PathRequest __0, out long __state)
     {
-        __state = false;
+        __state = 0;
         try
         {
             if (!Telemetry.On || !PathAnswer.On) return;
             t_who = Telemetry.Session.Who.Get(__0.Character);
-            __state = true;
+            t_answering = true;
+            t_answerSearches = 0;
+            t_answerPolygons = 0;
+            __state = Stopwatch.GetTimestamp();
             PathAnswer.Hit();
         }
         catch (Exception e)
@@ -321,20 +344,34 @@ static class ProbeSet
         }
     }
 
-    static void AnswerFinalizer(bool __state)
+    /// <summary>After an answer: which kind of route it was, read from the request's squad route (the plan has run, so it knows how it went).</summary>
+    static void AnswerFinalizer(PathRequest __0, PathAnswer __result, long __state, Exception? __exception)
     {
-        if (__state) t_who = null;
+        if (__state == 0) return;
+        t_who = null;
+        t_answering = false;
+        try
+        {
+            long ticks = Stopwatch.GetTimestamp() - __state;
+            if (__exception is not null) return;
+            var (kind, ownWay) = SquadReader.Read(__0);
+            Telemetry.Session.Squads.Record(kind, t_answerSearches, t_answerPolygons, ticks, ownWay, __result.Path is { Found: false } path && !SquadReader.GoesOn(path));
+        }
+        catch (Exception e)
+        {
+            PathAnswer.Fault(e);
+        }
     }
 
-    static void SearchPostfix(object __result)
+    static void SearchPostfix()
     {
         try
         {
             if (!Telemetry.On || !Search.On || s_iterations is null) return;
 
-            int iterations = s_iterations(__result);
+            int iterations = s_iterations();
             bool limit = iterations > s_maxIterations;
-            var caller = t_depth > 0 ? Caller.Request : t_gate > 0 ? Caller.GatePass : Caller.Other;
+            var caller = t_depth > 0 ? Caller.Request : t_gate > 0 ? Caller.GatePass : t_answering ? Caller.PathService : Caller.Other;
             Telemetry.Session.RecordSearch(iterations, limit, caller);
             if (caller == Caller.GatePass && t_inPass)
             {
@@ -347,11 +384,30 @@ static class ProbeSet
                 t_polygons += iterations;
                 t_limit |= limit;
             }
+            if (t_answering)
+            {
+                t_answerSearches++;
+                t_answerPolygons += iterations;
+            }
             Search.Hit();
         }
         catch (Exception e)
         {
             Search.Fault(e);
+        }
+    }
+
+    static void BookedTwicePostfix()
+    {
+        try
+        {
+            if (!Telemetry.On || !BookedTwice.On || s_iterations is null) return;
+            Telemetry.Session.RecordBookedTwice(s_iterations());
+            BookedTwice.Hit();
+        }
+        catch (Exception e)
+        {
+            BookedTwice.Fault(e);
         }
     }
 
@@ -740,13 +796,13 @@ static class ProbeSet
     /// <summary>Which slots needed a path before the repath command ran (main thread, reused).</summary>
     static bool[] s_needBefore = new bool[256];
 
-    static void RepathPrefix(CharacterTable __0, out bool __state)
+    static void RepathPrefix(World __0, out bool __state)
     {
         __state = false;
         try
         {
             if (!Telemetry.On || !Repath.On) return;
-            var next = __0.Next;
+            var next = __0.Characters.Next;
             if (s_needBefore.Length < next.Length) s_needBefore = new bool[next.Length + 64];
             for (int i = 0; i < next.Length; i++) s_needBefore[i] = (next[i].Flags & (ushort)MoveFlags.NeedPath) != 0;
             __state = true;
@@ -757,12 +813,12 @@ static class ProbeSet
         }
     }
 
-    static void RepathPostfix(CharacterTable __0, RepathCommand __1, bool __state)
+    static void RepathPostfix(World __0, RepathCommand __1, bool __state)
     {
         if (!__state) return;
         try
         {
-            var next = __0.Next;
+            var next = __0.Characters.Next;
             var marked = new List<int>();
             for (int i = 0; i < next.Length && i < s_needBefore.Length; i++)
                 if (!s_needBefore[i] && next[i].Alive && (next[i].Flags & (ushort)MoveFlags.NeedPath) != 0) marked.Add(i);

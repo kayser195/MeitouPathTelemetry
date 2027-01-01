@@ -8,7 +8,7 @@ namespace MeitouPathTelemetry.Tests
 {
     /// <summary>
     /// 0.4.0: who asks (the who table, repeating requests with names), names per hotspot, the time-sliced logs, the queue timeline and repath
-    /// commands, block details in the report, the guards' extra counters, and the new probes on the real game.
+    /// commands, block details in the report, and the new probes on the real game.
     /// </summary>
     static class WhoTests
     {
@@ -19,7 +19,7 @@ namespace MeitouPathTelemetry.Tests
             new(new Vector3(-47248 + dx, 177, 47980), new Vector3(-47298, 190, 47899), 4, false, LatencyHistogram.FromMs(90), limit ? 200002 : 30, outcome,
                 limit, false, 0, who);
 
-        static readonly Report.Context Ctx = new("0.38.1", "0.4.0", (0, 0, 0), "test");
+        static readonly Report.Context Ctx = new("0.61.0", "0.5.0", (0, 0, 0), "test");
 
         public static readonly (string Name, Action<Checks> Run)[] All =
         [
@@ -145,7 +145,7 @@ namespace MeitouPathTelemetry.Tests
                 c.That(r.Marked == 3 && r.Resubmitted == 3 && r.Zones == 2, "the repath: 3 marked, 3 asked again");
                 c.Equal((61L, 3L), (q.Totals.Submits, q.Totals.FromRepath), "totals");
             }),
-            ("report 0.4.0: repeating requests, queue, block details, guards groups, who on limit lines; JSON carries them", c =>
+            ("report 0.4.0: repeating requests, queue, block details, who on limit lines; JSON carries them", c =>
             {
                 var s = new Session();
                 for (int i = 0; i < 3; i++)
@@ -158,35 +158,21 @@ namespace MeitouPathTelemetry.Tests
                 s.BlockDetails.Add(new BlockDetail(new BlockCapture(MoveEvent.GaveUpNpc, 1, 1, "Ann", "Greenlander", 7, false, 900, 0, new Vector3(1, 2, 3),
                     new Vector2(4, 5), 4, 2, 6, int.MaxValue, [], 0, null, -1, 1, "JobLabour", -1, 0, null, 3), "can cut to the current waypoint NO",
                     "height gap (no navmesh: Flat)"));
-                var ctx = Ctx with { Guards = EngineGuardsStatus.Read(typeof(Fakes.Rich.EngineGuards)) };
+                var ctx = Ctx;
                 string text = Report.Text(s, ctx);
                 foreach (string part in new[] { "== Repeating requests", "Ann (Greenlander, squad 7, GoTo, task JobLabour, target Bob, site Squin Bar) x3",
                              "== Path queue timeline", "seconds above 50 waiting (1 listed", "== Block details", "can cut to the current waypoint NO",
-                             "skipped: height gap (no navmesh: Flat)", "memo clears by cause: memo.ClearedWorld 5, memo.ClearedDoors 2",
-                             "navmesh swaps: not available in this version", "label world joins: labels.WorldsJoined 61", "by Ann (Greenlander",
-                             "peak-waiting", "report format 6" })
+                             "skipped: height gap (no navmesh: Flat)", "by Ann (Greenlander",
+                             "peak-waiting", "report format 7" })
                     c.That(text.Contains(part), $"text has '{part}'");
                 using var doc = JsonDocument.Parse(Report.Json(s, ctx));
                 var root = doc.RootElement;
-                c.Equal(6, root.GetProperty("reportFormat").GetInt32(), "format 6");
+                c.Equal(7, root.GetProperty("reportFormat").GetInt32(), "format 7");
                 c.Equal(3L, root.GetProperty("repeats")[0].GetProperty("count").GetInt64(), "repeats");
                 c.Equal("Ann", root.GetProperty("repeats")[0].GetProperty("who")[0].GetProperty("character").GetProperty("name").GetString(), "who");
                 c.Equal(70, root.GetProperty("queue").GetProperty("maxPeak").GetInt32(), "queue peak");
                 c.Equal(1, root.GetProperty("blockDetails").GetArrayLength(), "block details");
                 c.Equal("Ann", root.GetProperty("limitHits")[0].GetProperty("who").GetProperty("name").GetString(), "who on a limit line");
-                c.Equal("not available in this version",
-                    root.GetProperty("engineGuards").GetProperty("now").GetProperty("groups").GetProperty("navmesh swaps").GetString(), "a missing group");
-            }),
-            ("guards: the older shape (no memo, no labels) reads every group as not available, never fails", c =>
-            {
-                var g = EngineGuardsStatus.Read(typeof(Fakes.Good.EngineGuards));
-                c.Equal("installed", g.Kind, "installed");
-                c.That(g.Groups.Count == 5 && g.Groups.All(x => x.Values is null), "every group not available",
-                    string.Join("; ", g.Groups.Select(x => $"{x.Group}={x.Values}")));
-                c.That(EngineGuardsStatus.MoreLines(g).All(l => l.EndsWith("not available in this version")), "the lines say so");
-                var rich = EngineGuardsStatus.Read(typeof(Fakes.Rich.EngineGuards));
-                c.That(rich.Extras.Any(x => x.Name == "counters.KeptSameRegion" && x.Value == 311), "extra counters read", string.Join(",", rich.Extras));
-                c.That(rich.Groups.First(x => x.Group == "fall-through reasons").Values!.Contains("counters.KeptSqueeze 3"), "fall-through group");
             }),
             ("real probes 0.4.0: path-answer, submit-path and repath patch on this version", c =>
             {
@@ -201,34 +187,5 @@ namespace MeitouPathTelemetry.Tests
             int at = text.IndexOf(header, StringComparison.Ordinal);
             return at < 0 ? "(missing)" : text[at..Math.Min(text.Length, at + 400)];
         }
-    }
-}
-
-namespace MeitouPathTelemetry.Tests.Fakes.Rich
-{
-    readonly record struct Counters(long Skipped, long SkippedPolygons, long SkippedAtLimit, long NotReady, long Materialized, long MemoHits, long Faults,
-        long KeptSameRegion, long KeptSqueeze);
-
-    sealed class Memo
-    {
-        public long Cleared => 7;
-        public long ClearedWorld => 5;
-        public long ClearedDoors => 2;
-        public int Count => 12;
-    }
-
-    sealed class Labels
-    {
-        public long WorldsJoined => 61;
-        public long PassedOver => 0;
-    }
-
-    static class EngineGuards
-    {
-        public static Counters Counters => new(3, 300003, 3, 7, 1, 4, 0, 311, 3);
-        public static (GuardState State, string? Why) Guard => (GuardState.Active, null);
-        public static (GuardState State, string? Why) Remember => (GuardState.Active, null);
-        public static Memo Memo => new();
-        public static Labels Labels => new();
     }
 }

@@ -75,10 +75,11 @@ enum StuckDrop
 readonly record struct SampleLine(long Minute, PathRecord? Path, MoveRecord? Move, SeparationRecord? Separation);
 
 /// <summary>
-/// Who ran an A* search: a path request (inside <c>NavmeshWalkability.FindPath</c>), the gate-code pass (inside <c>GateCodeFlood.Search</c>), or
-/// anything else (a client's route proposal, tools).
+/// Who ran an A* search: a path request (inside <c>NavmeshWalkability.FindPath</c>), the gate-code pass (inside <c>GateCodeFlood.Search</c>),
+/// the path service outside those calls (a squad's followers joining the shared way, the nearest point to an unreachable goal), or anything else
+/// (a client's route proposal, tools).
 /// </summary>
-enum Caller { Request, GatePass, Other }
+enum Caller { Request, GatePass, PathService, Other }
 
 /// <summary>
 /// One gate-code pass (<c>NavSystem.LabelGates</c>): when it started (game tick, session seconds), how long it took (stopwatch ticks), the zones
@@ -319,7 +320,7 @@ sealed class Session
     public void RecordNested() => Interlocked.Increment(ref _nested);
 
     /// <summary>The searches by caller (<see cref="Caller"/>): count, polygons, at the limit; the gate pass's search time in stopwatch ticks.</summary>
-    readonly long[] _bySearches = new long[3], _byPolygons = new long[3], _byLimits = new long[3];
+    readonly long[] _bySearches = new long[4], _byPolygons = new long[4], _byLimits = new long[4];
     long _gateSearchTicks, _gatePasses, _gatePassTicks, _gatePassMax;
 
     public readonly SlicedLog<GatePassRecord> GatePasses;
@@ -327,8 +328,19 @@ sealed class Session
     /// <summary>The main thread's managed id (set at install), to tell a pass on it from one on a pool or path thread.</summary>
     public int MainThread;
 
-    /// <summary>The engine guards' status when the session started (MeitouPathfinding, read by reflection); null until read.</summary>
-    public EngineGuardsStatus.Snapshot? GuardsAtStart;
+    /// <summary>The requests the path service answered, alone or through a squad route.</summary>
+    public readonly SquadRoutes Squads = new();
+
+    long _twice, _twicePolygons;
+
+    /// <summary>Searches the game's own counters book a second time (<c>NavQuery.PlannedPartial</c>), and their polygons.</summary>
+    public (long Searches, long Polygons) BookedTwice => (Interlocked.Read(ref _twice), Interlocked.Read(ref _twicePolygons));
+
+    public void RecordBookedTwice(int polygons)
+    {
+        Interlocked.Increment(ref _twice);
+        Interlocked.Add(ref _twicePolygons, polygons);
+    }
 
     /// <summary>The most walker-fix snapshots kept (288: 24 game hours at one each 5 game minutes); later ones are not kept, the report's "now"
     /// still is.</summary>
@@ -500,7 +512,8 @@ sealed class Session
             _blockDetailsThisMinute = 0;
         }
         _gameTenths = 0;
-        GuardsAtStart = null;
+        Squads.Clear();
+        _twice = _twicePolygons = 0;
         GameTicks = 0;
         Worlds = 0;
         Submitted = Skipped = MaxPending = 0;

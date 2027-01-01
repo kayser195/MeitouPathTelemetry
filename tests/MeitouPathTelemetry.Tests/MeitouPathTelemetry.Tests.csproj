@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- The mod's tests: a console runner (no test framework), exit code = failed checks. Built against an installed MeitouClient release folder
-       (MeitouGameDir, default 0.33.0, the oldest the mod supports); the game's assemblies are copied next to the runner so it can load them, and
+       (MeitouGameDir, default 0.61.0); the game's assemblies are copied next to the runner so it can load them, and
        the probe tests patch the real game methods of that version. Debug, so the mod's Release folder is not rebuilt. -->
 
   <PropertyGroup>
@@ -12,7 +12,7 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <TieredCompilation>false</TieredCompilation>
-    <MeitouGameDir Condition="'$(MeitouGameDir)' == ''">$(HOME)/.local/share/Meitou/versions/0.33.0</MeitouGameDir>
+    <MeitouGameDir Condition="'$(MeitouGameDir)' == ''">$(HOME)/.local/share/Meitou/versions/0.61.0</MeitouGameDir>
   </PropertyGroup>
 
   <ItemGroup>

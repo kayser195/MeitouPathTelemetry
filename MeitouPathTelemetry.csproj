@@ -10,7 +10,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>$(ModName)</AssemblyName>
     <RootNamespace>MeitouPathTelemetry</RootNamespace>
-    <Version>0.4.2</Version>
+    <Version>0.5.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -29,7 +29,7 @@
 
   <!-- Default: the release's reference package from nuget.org (Private="false" through the package's build targets). -->
   <ItemGroup Condition="'$(MeitouGameDir)' == ''">
-    <PackageReference Include="Meitou.References" Version="0.33.0" />
+    <PackageReference Include="Meitou.References" Version="0.61.0" />
   </ItemGroup>
 
   <!-- Alternative: an installed MeitouClient release folder, e.g. dotnet build -c Release -p:MeitouGameDir=/path/to/MeitouClient -->

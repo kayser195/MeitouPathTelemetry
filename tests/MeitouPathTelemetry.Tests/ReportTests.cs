@@ -34,13 +34,17 @@ static class ReportTests
         s.RecordGateSearch(LatencyHistogram.FromMs(80));
         s.RecordGatePass(new GatePassRecord(1234, 90, LatencyHistogram.FromMs(475), 49, 24, 0, false, 9, 40, 34, 2, 150001, 1, 17, true, false), true);
         s.RecordGatePass(new GatePassRecord(1300, 95, LatencyHistogram.FromMs(266), 49, 0, 0, false, 9, 40, 0, 0, 0, 0, 17, true, false), true);
-        s.GuardsAtStart = new EngineGuardsStatus.Snapshot("installed", "active", "active");
+        s.RecordSearch(700, false, Caller.PathService);
+        s.RecordBookedTwice(5000);
+        s.Squads.Record(RouteKind.Alone, 1, 100, LatencyHistogram.FromMs(1), false, false);
+        s.Squads.Record(RouteKind.Leader, 3, 9000, LatencyHistogram.FromMs(4), false, false);
+        s.Squads.Record(RouteKind.Follower, 1, 200, LatencyHistogram.FromMs(1), false, false);
+        s.Squads.Record(RouteKind.Follower, 2, 400, LatencyHistogram.FromMs(1), true, true);
         s.DropStuck(StuckDrop.NotWalking);
         return s;
     }
 
-    static readonly Report.Context Ctx = new("0.33.0", "0.1.0", (100, 1000, 5), "test",
-        new EngineGuardsStatus.Snapshot("installed", "active", "active", 12, 1200012, 12, 5, 2, 30, 0));
+    static readonly Report.Context Ctx = new("0.61.0", "0.1.0", (100, 1000, 5), "test");
 
     public static readonly (string Name, Action<Checks> Run)[] All =
     [
@@ -56,13 +60,13 @@ static class ReportTests
                          "== Movement events", "== Movement event lines (2 listed of 2", "== Per game minute", "== Probes", "== Summary",
                          "== Squad cohesion", "== Separation lines (the first 2 of 2)", "== Hotspots: the 30 cells", "== Busiest cell of each game minute",
                          "== Random sample of event lines from the whole session", "== A* searches by caller", "== Gate-code passes",
-                         "== Engine guards", "report format 6", "Where the search work went", "== Probe targets on MeitouClient" })
+                         "== Squad routes", "== Other mods' patches", "report format 7", "Where the search work went", "== Probe targets on MeitouClient" })
                 c.That(text.Contains(section), $"section '{section}'");
             c.That(text.Contains("from zone 20.32 (-51400, 1610, 3674) to zone 18.35 (-62461, 329, 16347)"), "limit line positions");
             c.That(text.Contains("player kayser (Greenlander, squad 0) at zone 18.35 (-61475, 376, 16143)"), "held order line");
             c.That(text.Contains("for 12 s (GoTo)"), "stuck line");
             c.That(text.Contains("2.0 minutes of game time"), "game minutes");
-            c.That(text.Contains("MeitouClient 0.33.0"), "game version");
+            c.That(text.Contains("MeitouClient 0.61.0"), "game version");
             c.That(text.Contains("player squad 0: Swamp Turtle (Swamp Turtle, radius 37.5 huge (>16), Follow, path exact, blocked 0) 454 units from kayser"),
                 "separation line");
             c.That(text.Contains("stuck candidates left out: 0 in the grace after a load, 1 not walking"), "stuck rule counts");
@@ -71,9 +75,10 @@ static class ReportTests
             c.That(text.Contains("passes: 2; total 741 ms, mean 370.5 ms, max 475.0 ms"), "gate pass totals");
             c.That(text.Contains("zones  49 (+24 -0)") && text.Contains("zones  49 (same zone set)"), "zone changes per pass");
             c.That(text.Contains("threads: pool thread 2"), "the pass's thread");
-            c.That(text.Contains("Engine guards: skip active, memo active; skipped 12 (1200012 polygons est., 12 at the limit), memo hits 5, re-runs 2, "
-                + "labels not ready 30, faults 0"), "the guards line");
-            c.That(text.Contains("at session start: Engine guards: skip active, memo active; skipped 0"), "the guards at the session's start");
+            c.That(text.Contains("Squad routes: 3 of 4 answered requests (75 %) used one: 1 as leader, 2 as follower (1 went their own way), 0 on a path"),
+                "the squad routes line", Report.SquadLine(Filled()));
+            c.That(text.Contains("the game books 1 searches, 5000 polygons, twice"), "searches booked twice");
+            c.That(!text.Contains("ngine guards"), "no engine guards any more");
             var work = Report.SearchWork(Filled());
             c.That(work[2].Contains("path requests") && work[2].Contains("100001") && work[3].Contains("gate pass") && work[3].Contains("150001"),
                 "work by caller", string.Join(" | ", work));
@@ -105,7 +110,7 @@ static class ReportTests
             c.Equal(1L, root.GetProperty("movement").GetProperty("orderHeld").GetInt64(), "held");
             c.Equal(2, root.GetProperty("movementLines").GetArrayLength(), "move lines");
             c.Equal(MeitouPathTelemetry.Probes.ProbeSet.All.Length, root.GetProperty("probes").GetArrayLength(), "probes listed");
-            c.Equal(6, root.GetProperty("reportFormat").GetInt32(), "report format");
+            c.Equal(7, root.GetProperty("reportFormat").GetInt32(), "report format");
             c.That(root.GetProperty("probes")[0].TryGetProperty("notTaken", out _) && root.GetProperty("probes")[0].TryGetProperty("il", out _),
                 "each probe's IL and targets not taken");
             var by = root.GetProperty("searchesByCaller");
@@ -116,8 +121,13 @@ static class ReportTests
             c.Equal(2L, gp.GetProperty("count").GetInt64(), "passes");
             c.Equal(24, gp.GetProperty("lines")[0].GetProperty("zonesAdded").GetInt32(), "zones added");
             c.Equal("pool", gp.GetProperty("lines")[0].GetProperty("threadKind").GetString(), "thread kind");
-            c.Equal(12L, root.GetProperty("engineGuards").GetProperty("now").GetProperty("skipped").GetInt64(), "guards skipped");
-            c.Equal("installed", root.GetProperty("engineGuards").GetProperty("atSessionStart").GetProperty("status").GetString(), "guards at start");
+            var squads = root.GetProperty("squadRoutes");
+            c.Equal(2L, squads.GetProperty("follower").GetProperty("requests").GetInt64(), "followers");
+            c.Equal(1L, squads.GetProperty("follower").GetProperty("ownWay").GetInt64(), "a follower on its own way");
+            c.Equal(9000L, squads.GetProperty("leader").GetProperty("polygons").GetInt64(), "the leader's polygons");
+            c.Equal(1L, by.GetProperty("pathService").GetProperty("searches").GetInt64(), "the path service's own searches");
+            c.Equal(1L, root.GetProperty("searches").GetProperty("engineBookedTwice").GetInt64(), "booked twice");
+            c.That(!root.TryGetProperty("engineGuards", out _) && root.GetProperty("otherModsPatches").ValueKind == JsonValueKind.Array, "other mods' patches");
             c.Equal(100L, root.GetProperty("searches").GetProperty("engineSearches").GetInt64() + Filled().EngineAtStart.Searches, "engine delta");
             c.Equal(5.0, root.GetProperty("paths").GetProperty("long").GetProperty("maxMs").GetDouble(), "max ms");
             c.That(root.GetProperty("summary").GetArrayLength() is >= 3 and <= 5, "summary lines");

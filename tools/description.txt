@@ -1,0 +1,12 @@
+MeitouClient path telemetry: read-only counters for path requests, searches and movement events, squad cohesion, and a report of where walkers get stuck, who asks for hopeless paths, and squads come apart. Made for people who work on MeitouClient's pathfinding or on mods that change it.
+
+IMPORTANT: This mod requires MeitouClient 0.61.0 or later and will NOT work on vanilla Kenshi or RE_Kenshi. It changes nothing in the game: it only measures. If a later MeitouClient changes something it reads, only that part turns off, and the report says so.
+
+What It Does:
+Times every path request (short, mid and long) and counts A* searches and the ones that hit the search limit, split by who ran them (path requests, the game's gate-code pass, squad members joining a shared way, other). Shows how many requests use the squad routes, where a group shares one plan, and what they cost. Times each gate-code pass with the zones loaded. Counts blocked walkers, held and dropped move orders and failed walks, and notes walkers on a path that make no progress. Says who asks: the most repeated requests that hit the search limit or find no path, with the character, race, squad and task behind them and whether the goal sits behind doors; the names in each hotspot; details at each block limit and given-up walk; and the path queue second by second, with the repath bursts that fill it. Watches each squad whose leader is walking and reports members that stay far behind, with what they were doing and the likely cause. Groups all events by place into hotspots and keeps event lines from the whole session.
+
+Lists which other mods patch the game's pathfinding code, so a problem in the game can be told from one in a mod, and shows MeitouPathfinding's walker fixes (whether each is on, how often it acted and when, in 5-game-minute steps, and its faults).
+
+Writes path-telemetry.txt and path-telemetry.json to your local data folder (MeitouPathTelemetry) every 10 minutes, when the game closes, or when you press Write report in Mod Settings.
+
+Multiplayer: only the server simulates, so the server's report is the one that counts. Every player needs the mod installed (mods must match), or leave it off for everyone.

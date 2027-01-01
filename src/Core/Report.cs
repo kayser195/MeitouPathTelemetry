@@ -19,9 +19,10 @@ static class Report
     /// The report's format: 1 for 0.1.0, 2 for 0.2.0 (hotspots, sample), 3 for 0.3.0 (searches by caller, gate-code passes, engine guards), 4 for
     /// 0.3.1 (requests measured or not at the top, the guards' reasons, the probe table with each probe's target per version), 5 for 0.4.0 (who
     /// asks: repeating requests with names and goal-pocket hints, names per hotspot, block details, the queue timeline and repath commands, the
-    /// guards' extra counters, event lines kept across the session in game-time slices).
+    /// guards' extra counters, event lines kept across the session in game-time slices), 6 for 0.4.2 (walker fixes), 7 for 0.5.0 (squad routes, other
+    /// mods' patches, the path service's own searches as a caller, searches the game books twice; the engine guards are gone).
     /// </summary>
-    public const int Format = 6;
+    public const int Format = 7;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static readonly string[] ReachNames = ["short (<1000)", "mid (1000-8000)", "long (>=8000)"];
@@ -30,7 +31,7 @@ static class Report
     /// What else the report says: the game and mod versions, the engine's own counters now (<c>NavQuery.Stats</c>), and where it came from.
     /// </summary>
     public sealed record Context(string GameVersion, string ModVersion, (long Searches, long Expanded, long Exhausted) EngineNow, string Origin,
-        EngineGuardsStatus.Snapshot? Guards = null, WalkerFixesStatus.Snapshot? Walkers = null);
+        WalkerFixesStatus.Snapshot? Walkers = null);
 
     /// <summary>
     /// A position as the report shows it: the zone (as MeitouClient names zones, e.g. 20.32) and the coordinates.
@@ -64,8 +65,10 @@ static class Report
         b.AppendLine("== Summary");
         foreach (string line in SearchWork(s)) b.AppendLine("  " + line);
         foreach (string line in Summary(s, gameMinutes)) b.AppendLine("  " + line);
-        b.AppendLine("  " + EngineGuardsStatus.Line(c.Guards ?? new("not read")) + " (now, since the game started)");
+        b.AppendLine("  " + SquadLine(s));
         b.AppendLine("  " + WalkerFixesStatus.Line(c.Walkers ?? WalkerFixesStatus.NotRead) + " (now, since the game started)");
+        var mods = OtherMods.Read(out string? modsWhy);
+        b.AppendLine("  " + ModsLine(mods, modsWhy));
         b.AppendLine();
 
         string entries = string.Join(" and ", ProbeSet.RequestProbes.Where(p => p.State == ProbeState.Active).Select(p => p.Target));
@@ -79,10 +82,11 @@ static class Report
         }
         b.AppendLine($"total {s.Paths} requests ({Rate(s.Paths, gameMinutes)} per game minute); answered by the unreachable memory: {s.Remembered}; "
             + $"polygons expanded in all requests: {s.Polygons}; requests with a search at the iteration limit: {s.LimitHitPaths} (path requests only)");
-        b.AppendLine($"A* searches (NavQuery.Search, every caller: path requests, gate pass and other): {s.Searches}, {s.SearchIterations} polygons "
+        b.AppendLine($"A* searches ({ProbeSet.Search.MethodName}, every caller; a search the game runs in stages counts once): {s.Searches}, {s.SearchIterations} polygons "
             + $"expanded ({(s.Searches == 0 ? "-" : F((double)s.SearchIterations / s.Searches, "0"))} each), {s.SearchLimitHits} at the limit");
         b.AppendLine($"Engine's own counters this session (NavQuery.Stats, every caller): {engine.Searches} searches, {engine.Expanded} expanded, "
-            + $"{engine.Exhausted} at the limit");
+            + $"{engine.Exhausted} at the limit"
+            + (s.BookedTwice.Searches > 0 ? $" (the game books {s.BookedTwice.Searches} searches, {s.BookedTwice.Polygons} polygons, twice: see NavQuery.PlannedPartial)" : ""));
         b.AppendLine($"Path service (all worlds): {s.Submitted} requests submitted, {s.Skipped} dropped as stale, at most {s.MaxPending} waiting");
         var qt = s.Queue.Totals;
         b.AppendLine($"  submits seen by SubmitPath: {qt.Submits}, of them after a repath command: {qt.FromRepath} ({Pct(qt.FromRepath, qt.Submits)}); "
@@ -92,13 +96,9 @@ static class Report
 
         CallerSection(b, s);
         GatePassSection(b, s);
-        b.AppendLine("== Engine guards (MeitouPathfinding, read by reflection; counters since the game started)");
-        b.AppendLine("  at session start: " + EngineGuardsStatus.Line(s.GuardsAtStart ?? new("not read")));
-        b.AppendLine("  now: " + EngineGuardsStatus.Line(c.Guards ?? new("not read")));
-        foreach (string line in EngineGuardsStatus.MoreLines(c.Guards ?? new("not read"))) b.AppendLine("    " + line);
-        b.AppendLine("  (a skipped or remembered search never reaches NavQuery.Search, so it is in none of the search counts above; a re-run is)");
-        b.AppendLine();
+        SquadSection(b, s);
         WalkerSection(b, s, c);
+        ModsSection(b, mods, modsWhy);
 
         b.AppendLine("== Slowest 10 requests (path requests)");
         foreach (var (_, p) in s.Slowest.Snapshot()) b.AppendLine("  " + PathLine(p));
@@ -156,7 +156,7 @@ static class Report
         return b.ToString();
     }
 
-    static readonly string[] CallerNames = ["path requests", "gate pass", "other"];
+    static readonly string[] CallerNames = ["path requests", "gate pass", "path service", "other"];
 
     /// <summary>
     /// The probe table at the end: each probe's target on this game version, the versions it stands for, its IL size, state, and the targets
@@ -198,8 +198,8 @@ static class Report
 
     static void CallerSection(StringBuilder b, Session s)
     {
-        b.AppendLine("== A* searches by caller (time: path requests are the whole FindPath calls, the gate pass its GateCodeFlood.Search calls; other is "
-            + "not timed)");
+        b.AppendLine("== A* searches by caller (time: path requests are the whole FindPath calls, the gate pass its GateCodeFlood.Search calls; the "
+            + "others are not timed; path service: squad followers joining the shared way, and the nearest point to a goal out of reach)");
         b.AppendLine("  caller          searches    polygons   per search  at the limit    total ms     mean ms");
         double requestMs = s.ByReach.Sum(h => h.MeanMs * h.Count), gateMs = LatencyHistogram.ToMs(s.GateSearchTicks);
         foreach (var caller in Enum.GetValues<Caller>())
@@ -529,13 +529,15 @@ static class Report
             w.WriteNumber("engineSearches", e.Searches);
             w.WriteNumber("engineExpanded", e.Expanded);
             w.WriteNumber("engineExhausted", e.Exhausted);
+            w.WriteNumber("engineBookedTwice", s.BookedTwice.Searches);
+            w.WriteNumber("engineBookedTwiceExpanded", s.BookedTwice.Polygons);
             w.WriteEndObject();
 
             w.WriteStartObject("searchesByCaller");
             foreach (var caller in Enum.GetValues<Caller>())
             {
                 var (n, polygons, limits) = s.ByCaller(caller);
-                w.WriteStartObject(caller switch { Caller.Request => "pathRequests", Caller.GatePass => "gatePass", _ => "other" });
+                w.WriteStartObject(caller switch { Caller.Request => "pathRequests", Caller.GatePass => "gatePass", Caller.PathService => "pathService", _ => "other" });
                 w.WriteNumber("searches", n);
                 w.WriteNumber("polygons", polygons);
                 w.WriteNumber("limitHits", limits);
@@ -577,10 +579,8 @@ static class Report
             w.WriteEndArray();
             w.WriteEndObject();
 
-            w.WriteStartObject("engineGuards");
-            GuardsJson(w, "atSessionStart", s.GuardsAtStart);
-            GuardsJson(w, "now", c.Guards);
-            w.WriteEndObject();
+            SquadsJson(w, s);
+            ModsJson(w);
 
             w.WriteStartObject("walkerFixes");
             WalkersJson(w, "now", c.Walkers);
@@ -841,34 +841,90 @@ static class Report
         w.WriteEndObject();
     }
 
-    static void GuardsJson(Utf8JsonWriter w, string name, EngineGuardsStatus.Snapshot? g)
+    static readonly string[] RouteNames = ["alone (no squad route)", "shared path (an order to a group)", "plan, leader", "plan, follower", "another plan (a shortcut)"];
+
+    /// <summary>The summary's line on squad routes.</summary>
+    internal static string SquadLine(Session s)
     {
-        w.WriteStartObject(name);
-        w.WriteString("status", g?.Kind ?? "not read");
-        w.WriteString("line", EngineGuardsStatus.Line(g ?? new("not read")));
-        if (g is { Installed: true })
+        if (ProbeSet.PathAnswer.State != ProbeState.Active) return $"Squad routes: not measured ({ProbeSet.PathAnswer.Detail}).";
+        if (SquadReader.Why is { } why) return $"Squad routes: not read ({why}).";
+        long all = s.Squads.Requests;
+        var (shared, lead, follow) = (s.Squads.Of(RouteKind.Shared), s.Squads.Of(RouteKind.Leader), s.Squads.Of(RouteKind.Follower));
+        long other = s.Squads.Of(RouteKind.Other).Requests, squad = shared.Requests + lead.Requests + follow.Requests + other;
+        return $"Squad routes: {squad} of {all} answered requests ({Pct(squad, all)}) used one: {lead.Requests} as leader, {follow.Requests} as follower "
+            + $"({follow.OwnWay} went their own way), {shared.Requests} on a path shared by an order, {other} on another plan.";
+    }
+
+    static void SquadSection(StringBuilder b, Session s)
+    {
+        b.AppendLine("== Squad routes (the requests the path service answered, by whether a group shared one plan; one request may run several path calls)");
+        if (ProbeSet.PathAnswer.State != ProbeState.Active || SquadReader.Why is not null) b.AppendLine("  " + SquadLine(s));
+        b.AppendLine("  route                               requests   share  searches    polygons  polygons/request  mean ms  own way  no path");
+        long all = s.Squads.Requests;
+        foreach (var kind in Enum.GetValues<RouteKind>())
         {
-            w.WriteString("skip", g.Skip);
-            w.WriteString("memo", g.Memo);
-            if (g.SkipWhy is not null) w.WriteString("skipWhy", g.SkipWhy);
-            if (g.MemoWhy is not null) w.WriteString("memoWhy", g.MemoWhy);
-            w.WriteNumber("skipped", g.Skipped);
-            w.WriteNumber("skippedPolygons", g.SkippedPolygons);
-            w.WriteNumber("skippedAtLimit", g.SkippedAtLimit);
-            w.WriteNumber("memoHits", g.MemoHits);
-            w.WriteNumber("reRuns", g.ReRuns);
-            w.WriteNumber("notReady", g.NotReady);
-            w.WriteNumber("faults", g.Faults);
-            w.WriteStartObject("groups");
-            foreach (var (group, values) in g.Groups)
-                if (values is null) w.WriteString(group, "not available in this version");
-                else w.WriteString(group, values);
-            w.WriteEndObject();
-            w.WriteStartObject("extras");
-            foreach (var (n, v) in g.Extras) w.WriteNumber(n, v);
+            var c = s.Squads.Of(kind);
+            if (kind == RouteKind.Other && c.Requests == 0) continue;
+            b.AppendLine(string.Create(Inv, $"  {RouteNames[(int)kind],-34} {c.Requests,9}  {Pct(c.Requests, all),6}  {c.Searches,8}  {c.Polygons,10}  "
+                + $"{(c.Requests == 0 ? "-" : F((double)c.Polygons / c.Requests, "0")),16}  {(c.Requests == 0 ? "-" : F(LatencyHistogram.ToMs(c.Ticks) / c.Requests)),7}  "
+                + $"{(kind is RouteKind.Leader or RouteKind.Follower ? c.OwnWay.ToString(Inv) : "-"),7}  {c.NoPath,7}"));
+        }
+        b.AppendLine("  (own way: the plan let the walker search for itself after all)");
+        b.AppendLine();
+    }
+
+    /// <summary>The summary's line on other mods' patches.</summary>
+    internal static string ModsLine(IReadOnlyList<OtherMods.Patched>? mods, string? why) =>
+        mods is null ? $"Other mods' patches on pathfinding: not read ({why})."
+        : mods.Count == 0 ? "Other mods' patches on pathfinding: none (by Harmony, which is how code mods usually change the game)."
+        : "Other mods patch the game's pathfinding: " + string.Join(", ", mods.GroupBy(p => p.Owner).Select(g => $"{g.Key} ({g.Count()} methods)"))
+            + ". What is measured here may be theirs, not the game's.";
+
+    static void ModsSection(StringBuilder b, IReadOnlyList<OtherMods.Patched>? mods, string? why)
+    {
+        b.AppendLine("== Other mods' patches on the game's navigation and movement code (Harmony, read at this report; this mod's own are left out)");
+        if (mods is null || mods.Count == 0) b.AppendLine("  " + ModsLine(mods, why));
+        else foreach (var g in mods.GroupBy(p => p.Owner))
+            {
+                b.AppendLine($"  {g.Key}:");
+                foreach (var p in g) b.AppendLine($"    {p.Method}  {p.Kinds}");
+            }
+        b.AppendLine();
+    }
+
+    static void SquadsJson(Utf8JsonWriter w, Session s)
+    {
+        w.WriteStartObject("squadRoutes");
+        if (SquadReader.Why is { } why) w.WriteString("notRead", why);
+        foreach (var kind in Enum.GetValues<RouteKind>())
+        {
+            var c = s.Squads.Of(kind);
+            w.WriteStartObject(Camel(kind.ToString()));
+            w.WriteNumber("requests", c.Requests);
+            w.WriteNumber("searches", c.Searches);
+            w.WriteNumber("polygons", c.Polygons);
+            w.WriteNumber("ms", Math.Round(LatencyHistogram.ToMs(c.Ticks), 1));
+            w.WriteNumber("ownWay", c.OwnWay);
+            w.WriteNumber("noPath", c.NoPath);
             w.WriteEndObject();
         }
         w.WriteEndObject();
+    }
+
+    static void ModsJson(Utf8JsonWriter w)
+    {
+        var mods = OtherMods.Read(out string? why);
+        if (mods is null) w.WriteString("otherModsPatchesNotRead", why);
+        w.WriteStartArray("otherModsPatches");
+        foreach (var p in mods ?? [])
+        {
+            w.WriteStartObject();
+            w.WriteString("owner", p.Owner);
+            w.WriteString("method", p.Method);
+            w.WriteString("kinds", p.Kinds);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
     }
 
     static string Camel(string name) => char.ToLowerInvariant(name[0]) + name[1..];

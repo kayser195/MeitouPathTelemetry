@@ -1,12 +1,13 @@
 # MeitouPathTelemetry
 
-A read-only MeitouClient code mod (0.33.0 to 0.40.0, API 9) that measures pathfinding and movement while you play and writes a report of what it
+A read-only MeitouClient code mod (0.61.0 or later, API 9) that measures pathfinding and movement while you play and writes a report of what it
 saw: how long path requests take, how many searches run into the search limit, how often walkers get blocked, which move orders are held or
 dropped, where walkers stand on a path without getting anywhere, and when squad members fall away from their walking leader and why. Events are
 grouped by place into hotspots, and a random sample of event lines covers the whole session. Since 0.4.0 it also says **who** asks: the
 most repeated hopeless requests with the characters behind them and whether the goal is closed off by doors, the names in each hotspot, a
 detailed look at each walker that passes its block limit or gives up, and the path queue second by second with the repath bursts that fill it. Since 0.4.2
-it also shows MeitouPathfinding's walker fixes (1.3.1 and later), so one text file says whether they are on and when they acted. **It changes nothing the game does.** It exists to give real numbers before
+it also shows MeitouPathfinding's walker fixes (1.3.1 and later), so one text file says whether they are on and when they acted. 0.5.0 fits MeitouClient 0.61: it shows how many requests
+use the squad routes (a group sharing one plan) and which other mods patch the same code. **It changes nothing the game does.** It exists to give real numbers before
 any pathfinding behaviour is changed.
 
 On the Steam Workshop: [Pathfinding Telemetry Meitou \[dev tool\]](https://steamcommunity.com/sharedfiles/filedetails/?id=3860249113)
@@ -15,16 +16,18 @@ On the Steam Workshop: [Pathfinding Telemetry Meitou \[dev tool\]](https://steam
 
 | Part | How | Where it runs |
 |---|---|---|
-| Path requests | Harmony prefix + finalizer on the request entry of that MeitouClient version: `NavmeshWalkability.FindPath(Vector3, Vector3, NavAgent)` on 0.33.0 to 0.37.0; on 0.38.1 and 0.40.0 that method is an 11-byte forwarder the JIT inlines, so the probe takes `FindPath(Vector3, Vector3, NavAgent, List)` it forwards to, plus `ContinueRoad` (the later legs of a road route, new in 0.38.1; 0.40.0 has both with the same IL). Time per call, class by straight-line distance (short < 1000, mid 1000-8000, long >= 8000 units), outcome (exact, provisional, unreachable, not found), polygons its searches expanded, whether a search hit the iteration limit, whether the unreachable memory answered, start, goal, radius, door rule | the game's path threads |
-| A* searches | postfix on `NavQuery.Search`: polygons expanded per search, searches at the limit (100,000), split by caller: inside a path request (`FindPath` on the same thread), inside the gate-code pass (`GateCodeFlood.Search` on the same thread), or other | path threads, the gate pass's pool thread |
+| Path requests | Harmony prefix + finalizer on the two request entries, `NavmeshWalkability.FindPath(Vector3, Vector3, NavAgent, List)` (the 3-argument one only forwards to it and may be inlined) and `ContinueRoad` (the later legs of a road route). Time per call, class by straight-line distance (short < 1000, mid 1000-8000, long >= 8000 units), outcome (exact, provisional, unreachable, not found), polygons its searches expanded, whether a search hit the iteration limit, whether the unreachable memory answered, start, goal, radius, door rule. One request of a squad's leader can run several of these calls | the game's path threads |
+| A* searches | postfix on `NavQuery.RunSearch`, one whole corridor search: since MeitouClient 0.61 it runs `NavQuery.Search` up to three times (a short first try, then along or without a plan of squares), which counts as one search here and in the game's own counters. Polygons per search (the plan's work included), searches at the limit (100,000), split by caller: inside a path request, inside the gate-code pass (`GateCodeFlood.Search` on the same thread), the path service outside both (squad followers joining the shared way, the nearest point to a goal out of reach), or other | path threads, the gate pass's pool thread |
+| Searches booked twice (0.5.0) | postfix on `NavQuery.PlannedPartial`: when a plan of squares finds the goal shut off, the game puts the first search's result back with `Settle`, which also adds to `NavQuery.Stats`, so the game's own counters are higher by these. The report names how many | path threads |
+| Squad routes (0.5.0) | prefix + finalizer on `PathService.Answer(PathRequest)`: the request's `SquadRoute` and its plan (leader or follower, and whether the plan let the walker search for itself), with the searches, polygons and time of the whole answer | path threads |
+| Other mods' patches (0.5.0) | Harmony's own list of patched methods under `Meitou.Simulation.Navigation` and `.Movement`, read when a report is written; this mod's own are left out | report |
 | Gate-code pass | prefix + finalizer on `GateCodeFlood.Search` (each connection test: time, searches) and on `NavSystem.LabelGates` (each pass: game tick it started, time, zones loaded and how many were added or dropped since the pass before, gates, connection tests asked and searched again from the game's own `GateConnectionMemo`, the pass's searches, polygons and limit runs, its thread). The game runs a pass on a pool thread after a zone's navmesh went live or zones were dropped (door changes do not start one) | the pass's pool thread |
-| Engine guards | MeitouPathfinding's `EngineGuards.Counters`, `Guard` and `Remember`, read by reflection from the loaded `MeitouPathfinding.Engine` assembly (no reference, no patch) on the first frame and at each report; "not installed" when it is not loaded, "unreadable" when its shape differs | main thread, report |
 | Walker fixes (0.4.2) | MeitouPathfinding 1.3.1's `MeitouPathfinding.Engine.Walkers.Snapshot()` (a list of stable names and numbers), read by reflection from the loaded assembly (no reference, no patch) on the first frame, once every 5 game minutes and at each report; every name it returns is kept, so a counter a later MeitouPathfinding adds shows up without a telemetry change; "not installed" when the assembly is not loaded, "not available in this version" for MeitouPathfinding 1.2.x and 1.3.0 (no `Walkers` type, or no `Snapshot()`), "unreadable" when it fails | main thread (host frame), report |
 | Unreachable memory | postfix on `NavmeshWalkability.Remembered`: a request answered from the remembered unreachable goals | path threads |
 | Movement events | postfixes on `MovementSystem.AsksAgainBlocked` (each blocked re-ask, and the moment `BlockedRepathLimit` 3 or `ProvisionalBlockedLimit` 5 is passed), `DropBlocked` (blocked walk given up, NPC or player), `LogHeld` (player order held), `LogDropped` (player order dropped), `NoPathFound` (walk with no path, NPC or player), `LeftUnderEnd` (walker under its path's end) | the movement phase |
 | Who asks (0.4.0) | prefix on `MovementSystem.SubmitPath` (main thread, inside the movement phase): the character's name, race, squad, task (`CharacterTask`) and the AI's running task (`RunningTask`: task row, target character, site), kept per slot; prefix + finalizer on `PathService.Answer(PathRequest)` (the path thread) look the request's `Character` up there (slot and generation must match) and the path-request probe attaches it to the request | main thread (write), path threads (read) |
 | Goal pocket (0.4.0) | once per repeating pair, at its second ask (limit hit or no path), at most 20 a game minute (the report gives how many and their time): the goal's polygon (`NavWorld.TryFindGoalPolygon`), its area, building and door, and a flood over the polygon neighbours and links that does not cross door polygons, capped at 300 polygons | path thread, once per pair |
-| Queue and repaths (0.4.0) | `PathService.Pending` after each `SubmitPath` and at the end of each tick, per game second; prefix + postfix on `MovementSystem.Repath(CharacterTable, RepathCommand)`: the walkers a repath command newly marked `NeedPath`, and which of them `SubmitPath` resubmitted | main thread |
+| Queue and repaths (0.4.0) | `PathService.Pending` after each `SubmitPath` and at the end of each tick, per game second; prefix + postfix on `MovementSystem.Repath(World, RepathCommand)`: the walkers a repath command newly marked `NeedPath`, and which of them `SubmitPath` resubmitted | main thread |
 | Block details (0.4.0) | at a block limit (`AsksAgainBlocked`) or give-up (`DropBlocked`), a copy of the walker's own state (position, goal, path cursor and the waypoints around it, held step when the game passes it, task); worked out at the end of the tick in `SlowWorld`: the step tested with `TryStand` and `Slide`, the game's `CanCut` to the current and the previous waypoint, height gap to the navmesh, characters within two radii, whether someone stands on the goal, the AI task and target, the last position on the mesh. At most one per character per game minute and 30 a minute | movement phase (copy), serial phase (read) |
 | Path service | the public counters `PathService.Submitted`, `Skipped`, `Pending` and `NavQuery.Stats` (no patch) | main thread |
 | Stuck walkers | a read-only tick system at the end of the tick (`SlowWorld`): every 0.5 s it looks at each live, awake character that holds a path in a zone whose navmesh is loaded; one that stays within *Least progress* (20 units) for *No progress after* (10 game seconds) is a candidate. Left out (and counted per rule): candidates in the first *Grace after loading* (20 s) of a world, any task that is not a walk or a follow (Treat, Attack, work ...), and a follower within 50 units of its aim (MeitouClient's `DirectDistance`, read from the game: standing in its slot). A walk (GoTo) with a far goal is always kept. Reported once per stretch with position, goal, race, squad, task and the game's blocked count | main thread, serial phase |
@@ -51,20 +54,21 @@ Sections of the text report:
 
 - **Path requests:** per class n, mean, p50, p99, max (ms) and the outcomes; totals, requests answered by the unreachable memory, polygons, and
   requests whose search hit the limit. Mean and max are exact; percentiles come from log-spaced buckets and are within about 5 %.
-- **A* searches** (every caller) and the **engine's own counters** (`NavQuery.Stats` since the session began): these two should agree; they are a
-  cross-check. "Polygons expanded in all requests" counts path requests only.
+- **A* searches** (every caller) and the **engine's own counters** (`NavQuery.Stats` since the session began): these two should agree, apart from the
+  searches the game books twice, which the line names; they are a cross-check. "Polygons expanded in all requests" counts path requests only.
 - **Where the search work went** (the first lines of the summary): searches, polygons, share of all polygons and limit runs for path requests,
-  the gate-code pass and other callers. The summary also carries the engine guards' line and, since 0.4.2, the walker fixes' line next to it.
+  the gate-code pass and other callers. The summary also carries a line each for the squad routes, the walker fixes
+  and other mods' patches.
 - **A* searches by caller:** the same split with polygons per search and time: for path requests the whole `FindPath` calls (search and the rest),
   for the gate pass its connection tests (`GateCodeFlood.Search`); other callers are not timed.
 - **Gate-code passes:** how many ran, total, mean and max time, the threads they ran on, and one line per pass (the first 200): game tick, session
   minute, time, zones loaded with the change since the pass before (`first pass`, `same zone set` (a mesh in it may still have changed: the tests searched again say so), or `+added -dropped`), gates, connection tests
   asked and searched again, searches, polygons, limit runs, thread.
-- **Engine guards:** at the session's start and now: "Engine guards: skip active, memo active; skipped N (P polygons est., L at the limit),
-  memo hits M, re-runs R, labels not ready K, faults F". The counters are the guards' own, since the game started. A search the guards skipped or
-  answered from their memo never reaches `NavQuery.Search`, so it is in none of the search counts; a re-run is.
-- **Engine guards, more:** since 0.4.0 the other counters MeitouPathfinding exposes, in groups: memo clears by cause, label world joins,
-  fall-through reasons, navmesh swaps. A group whose fields are not in the installed MeitouPathfinding shows "not available in this version".
+- **Squad routes** (0.5.0): the requests the path service answered, by route: alone, on a path shared by an order to a group, as a plan's leader or
+  follower, or on another plan (a shortcut); each with its searches, polygons, polygons per request, mean time, how often a plan's walker went its own way after all, and answers
+  with no path.
+- **Other mods' patches** (0.5.0): which mods patch which navigation and movement methods, and how (prefix, postfix, transpiler, finalizer); the
+  summary names the mods. A change made without Harmony is not seen.
 - **Walker fixes** (0.4.2, MeitouPathfinding 1.3.1 and later): at the session's start and now, one line each ("Walker fixes: running (tick N),
   world uses 4 of 4; acted: back-off N, off-mesh recovery N, long steps in pieces N, wall floor band N; faults F"); then whether the walkers
   system is running and at which world tick, how often the host's switches were applied and at which tick, and how many fixes the world uses (or
@@ -106,19 +110,19 @@ Sections of the text report:
   a busy first minute no longer fills it; the limit-hit, separation and gate-pass lines work the same way): block limits passed, given-up walks, held and dropped orders, stuck walkers, each with who (name, race,
   squad), where, the goal, the count and the game tick.
 - **Per game minute** (the last 720): requests, limit hits, blocked re-asks, stuck walkers, walks without a path, path time, and since 0.4.0 the peak waiting. A row appears once a game minute is complete.
-- **Probes:** each probe's target, whether it is active, how often it fired, faults (15 probes, 0.4.0).
+- **Probes:** each probe's target, whether it is active, how often it fired, faults (16 probes).
 - **Probe targets on this MeitouClient version** (the last table): each probe's state, the IL size of the method it took, the versions that
   target is for, and the alternatives it did not take with the reason (not in this version, or "may be inlined").
 
 If no path-request probe can attach, the report says so at the top: "PATH REQUESTS NOT MEASURED ON THIS VERSION: reason" (their searches are
-then counted under "other"). The engine-guards line names the reason a guard was refused (for example "skip refused (NavQuery.FindPath(...) IL
-size 48, expected 136)"). A probe meant only for some versions (`continue-road`) shows "not in this version" elsewhere and is not a fault.
+then counted under "path service" or "other"). If the squad routes cannot be read on a later version, their section says why and the rest goes on.
 
-The header line names the report format (6 since 0.4.2; 5 in 0.4.0 and 0.4.1; 4 in 0.3.1; 3 in 0.3.0; the JSON carries `reportFormat`, `requestsNotMeasured`,
-`searchesByCaller`, `gatePasses`, `engineGuards` with `skipWhy`/`memoWhy` and per snapshot `groups` and `extras`, per probe `il`, `versions` and
+The header line names the report format (7 since 0.5.0; 6 in 0.4.2; 5 in 0.4.0 and 0.4.1; 4 in 0.3.1; 3 in 0.3.0; the JSON carries `reportFormat`, `requestsNotMeasured`,
+`searchesByCaller`, `gatePasses`, per probe `il`, `versions` and
 `notTaken`; since 0.4.0 also `repeats`, `queue` (`peakPerSecond` as [second, peak, submits, fromRepath], `bursts`, `repaths`), `blockDetails`,
 `who` on each listed request, and `named` per hotspot; since 0.4.2 `walkerFixes` with `now` (`status`, `line`, `gameMinute`, `why`, `values`:
-every name and number `Snapshot()` returned) and `snapshots` (per snapshot `gameMinute`, `status` and the same names)).
+every name and number `Snapshot()` returned) and `snapshots` (per snapshot `gameMinute`, `status` and the same names); since 0.5.0
+`squadRoutes`, `otherModsPatches`, `engineBookedTwice` under `searches` and `pathService` under `searchesByCaller`, and no `engineGuards`).
 
 How to read it: limit hits and held or dropped orders are the rare, important ones; look at their positions. Blocked re-asks are frequent and
 normal (a walker bumping into another asks again); the block *limit* lines are the interesting ones. A stuck line is a candidate, not a verdict:
@@ -150,25 +154,27 @@ a walker waiting at a closed door or for a squad mate also stands still with a p
 - Memory is bounded: 288 walker-fix snapshots, 4096 repeating pairs, 2 hours of queue seconds, 2000 repath commands, 200 block details, capped logs, 4096 hotspot cells with 64 names each, a 500-line sample at most, and 8192 characters in the recent-event map.
 - The per-request time is the wall-clock time of the call on its thread; on a busy machine it includes time the thread was not running.
 - Percentiles are within about 5 % (buckets); mean and max are exact.
-- Searches from `NavQuery` used directly (not through `NavmeshWalkability.FindPath` or the gate pass) count as "other": in a single-player game
-  there are none (a multiplayer client's route proposals and the developer tools are the other callers).
+- Searches outside a path call and the gate pass count as "path service" while the path service answers a request, else as "other" (a multiplayer
+  client's route proposals, the developer tools). The walkers a repath command marks later, once their running answer arrives
+  (`RepathIfCrossedLoaded`), are not in the repath counts.
 - The gate pass's own floods (writing codes into regions, not A* searches) are in its pass time but in no search count.
 - The game's mod check (`meitou-tools mod-check`) runs on open terrain with synchronous paths, **not the navmesh**: it shows that the mod
   leaves the simulation unchanged, but it never runs the path probes. The benchmark harness (below) covers the navmesh.
 
 ## MeitouClient versions
 
-The probes find their targets by name and parameter types on whatever version runs, and the probe table at the end of the report says which
-target each one took, for which versions, and whether the running version is one they were checked on (0.33.0, 0.34.0, 0.35.0, 0.37.0, 0.38.1,
-0.40.0). 0.4.1 adds 0.40.0: an IL diff against 0.38.1 found all 15 probe targets, and everything
-the report reads by reflection, with the same IL, so 0.40.0 takes the 0.38.1 targets. What 0.40.0 changed for pathfinding is how the navmesh is
-built (doors of building interiors now join large outdoor polygons that overlap the doorway), so reports from 0.40.0 and 0.38.1 measure the same
-code on different meshes near buildings.
+The mod supports the newest MeitouClient onwards: 0.5.0 needs 0.61.0 or later (use 0.4.2 on 0.33.0 to 0.40.0). The probes find their targets by
+name and parameter types. On a version that changed one of them only that probe is left out, with the reason in the log and the report, and the
+table at the end of the report says whether the running version is one they were checked on (0.61.0).
+
+- **0.5.0:** fits MeitouClient 0.61. The search probe moved from `NavQuery.Search` to `NavQuery.RunSearch`, the gate search, repath and block detail
+  (`MovementSystem.CanCut`) lookups take the new parameters. New: squad routes, other mods' patches, the path service's own searches as a caller,
+  the searches the game books twice. The section for MeitouPathfinding's engine guards is gone (MeitouPathfinding 2.4.0 removed them). Report format 7.
 
 ## Determinism and multiplayer
 
 The mod writes no game state and hashes nothing (no `IStateHashed` system): the world's state hash is the same with it or without it, and
-`meitou-tools mod-check` passes with it on (0.33.0, 0.35.0, 0.37.0, 0.38.1 and 0.40.0, alone and with MeitouPathfinding; 600 ticks, 4 threads). It has no data phase, so it adds nothing to the data
+`meitou-tools mod-check` passed with 0.4.2 on (0.33.0 to 0.40.0). It was not run again for 0.5.0, whose patches only read, as before. The mod has no data phase, so it adds nothing to the data
 fingerprints a server compares.
 
 In multiplayer only the server simulates and plans paths; clients receive snapshots. On a server the report is the server's (a client's report
@@ -182,18 +188,18 @@ to `<Kenshi>/mods/MeitouPathTelemetry/`, enable it in the launcher, approve the 
 
 ## Build
 
-- `~/.dotnet/dotnet build -c Release` (the .NET 11 SDK; the `Meitou.References` 0.33.0 package is restored by the build), or against an
-  installed release: `-p:MeitouGameDir=<release folder>`. Builds with 0 warnings against 0.33.0, 0.34.0, 0.35.0, 0.37.0, 0.38.1 and 0.40.0.
+- `~/.dotnet/dotnet build -c Release` (the .NET 11 SDK; the `Meitou.References` 0.61.0 package is restored by the build), or against an
+  installed release: `-p:MeitouGameDir=<release folder>`. The Workshop text is
+  `tools/description.txt`; `python3 tools/modheader.py tools/description.txt MeitouPathTelemetry.mod <header version>` writes it into the `.mod`.
 - Tests: `~/.dotnet/dotnet build tests/MeitouPathTelemetry.Tests -c Debug [-p:MeitouGameDir=<release folder>]`, then
   `~/.dotnet/dotnet tests/MeitouPathTelemetry.Tests/bin/Debug/net11.0/MeitouPathTelemetry.Tests.dll` (exit code = failed checks). They cover the
   counters, percentile maths, capped logs, ring, top list, many-thread stress, the stuck rule, the probe guard (missing, inlinable, faults), the
-  real probes patching that version's game methods (14 of 14 active on 0.33.0 to 0.37.0, plus `continue-road`, which is not in those versions; all 15
-  on 0.38.1 and 0.40.0, with the inlined 3-argument `FindPath` reported as not taken; results unchanged), whether the version is one the targets
+  real probes patching the game's own methods (all 16 active on 0.61.0; results unchanged), the squad route reader on the game's own types, the list
+  of other mods' patches, whether the version is one the targets
   were checked on, the alternative-target and optional-probe rules, the settings, the report format (searches by caller,
-  gate passes, the guards line), the walker-fixes reader (0.4.2: MeitouPathfinding absent, an older one without `Snapshot()` or without
+  gate passes, squad routes), the walker-fixes reader (0.4.2: MeitouPathfinding absent, an older one without `Snapshot()` or without
   `Walkers`, stand-ins that throw, a later one with a new fix and counter, the per-5-minute tables, the section and the summary line, and the real
-  MeitouPathfinding 1.3.1 Release build when it is next to this project) and the engine-guards reader (stand-ins of its shape, other shapes, not installed, and the real
-  `MeitouPathfinding.Engine` when its Release build is next to this project).
+  MeitouPathfinding 1.3.1 Release build when it is next to this project).
 
 ## Benchmark (tools/PathBench, not shipped)
 

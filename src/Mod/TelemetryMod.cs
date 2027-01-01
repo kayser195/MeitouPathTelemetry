@@ -76,13 +76,6 @@ public sealed class TelemetryMod : IMod
 
     void Frame(ModFrame frame)
     {
-        // The guards are read once every mod has initialized (the first frame), as the session's start.
-        if (Telemetry.Session.GuardsAtStart is null)
-        {
-            Telemetry.Session.GuardsAtStart = EngineGuardsStatus.Read();
-            _log(EngineGuardsStatus.Line(Telemetry.Session.GuardsAtStart));
-        }
-
         // The walker fixes at the session's start (the first frame), then each time the session's game time enters a new 5-minute stretch.
         try
         {
@@ -140,7 +133,7 @@ public sealed class TelemetryMod : IMod
     internal static Report.Context ContextNow(string origin) => new(
         typeof(World).Assembly.GetName().Version?.ToString(3) ?? "?",
         typeof(Telemetry).Assembly.GetName().Version?.ToString(3) ?? "?",
-        NavQuery.Stats, origin, EngineGuardsStatus.Read(), WalkerFixesStatus.Read().At(Telemetry.Session.GameMinute));
+        NavQuery.Stats, origin, WalkerFixesStatus.Read().At(Telemetry.Session.GameMinute));
 
     string Summary()
     {

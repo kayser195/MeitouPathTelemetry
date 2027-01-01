@@ -72,17 +72,18 @@ static class ProjectTests
                 c.Fail("refused: " + e.InnerException?.Message);
             }
         }),
-        ("the .mod: FCS type 17, no records, header version 7, author kayser195, a plain description", c =>
+        ("the .mod: FCS type 17, no records, header version 8, author kayser195, a plain description", c =>
         {
+            string? m0 = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "meitou.json"))).RootElement.GetProperty("gameVersion").GetString();
             var file = FcsReader.ReadFile(Path.Combine(Root, "MeitouPathTelemetry.mod"));
             c.Equal(FcsFileType.V17, file.FileType, "type 17");
             c.Equal(0, file.Records.Count, "no records");
-            c.Equal(7, file.Version, "header version 7 (0.4.2)");
-            c.That(file.Description.Contains("gate-code pass") && file.Description.Contains("engine guards"), "mentions the gate pass and the guards");
+            c.Equal(8, file.Version, "header version 8 (0.5.0)");
+            c.That(file.Description.Contains("gate-code pass") && !file.Description.Contains("engine guards"), "mentions the gate pass, not the guards");
             c.That(file.Description.Contains("who asks") && file.Description.Contains("queue"), "mentions who asks and the queue (0.4.0)");
             c.Equal("kayser195", file.Author, "author");
             c.That(file.Description.Contains("changes nothing"), "says it changes nothing");
-            c.That(file.Description.Contains("0.33.0 to 0.40.0"), "names the versions it measures (0.4.1)");
+            c.That(file.Description.Contains("requires MeitouClient 0.61.0 or later") && m0 == ">=0.61.0", "names the version it needs, as meitou.json");
             c.That(file.Description.Contains("Multiplayer"), "multiplayer note");
             c.That(file.Description.Contains("walker fixes") && file.Description.Contains("5-game-minute"), "mentions the walker fixes (0.4.2)");
             c.That(file.Description.Contains("squad"), "mentions squad cohesion");
@@ -100,8 +101,8 @@ static class ProjectTests
             c.That(File.ReadAllText(Path.Combine(Root, "MeitouPathTelemetry.csproj")).Contains($"<Version>{version}</Version>"), "project version " + version);
             c.Equal(version, typeof(TelemetryMod).Assembly.GetName().Version?.ToString(3), "DLL version");
             c.Equal(Core.Telemetry.ModName, m.GetProperty("id").GetString(), "the name constant matches the id");
-            c.Equal("0.4.2", version, "version 0.4.2");
-            c.Equal(6, Core.Report.Format, "report format 6");
+            c.Equal("0.5.0", version, "version 0.5.0");
+            c.Equal(7, Core.Report.Format, "report format 7");
         }),
     ];
 }

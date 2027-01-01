@@ -95,7 +95,7 @@ static class Pocket
 /// </summary>
 static class BlockReader
 {
-    static Func<IWalkability, Vector3, Vector3, float, bool>? s_canCut;
+    static Func<IWalkability, Vector3, Vector3, bool, float, bool>? s_canCut;
     static string? s_canCutWhy;
 
     /// <summary>The last on-mesh position per slot, and the tick it was seen (the sampler writes it).</summary>
@@ -106,9 +106,9 @@ static class BlockReader
         try
         {
             var m = typeof(MovementSystem).GetMethod("CanCut", BindingFlags.NonPublic | BindingFlags.Static, null,
-                [typeof(IWalkability), typeof(Vector3), typeof(Vector3), typeof(float)], null);
-            if (m is null || m.ReturnType != typeof(bool)) s_canCutWhy = "MovementSystem.CanCut(IWalkability, Vector3, Vector3, float) not in this version";
-            else s_canCut = m.CreateDelegate<Func<IWalkability, Vector3, Vector3, float, bool>>();
+                [typeof(IWalkability), typeof(Vector3), typeof(Vector3), typeof(bool), typeof(float)], null);
+            if (m is null || m.ReturnType != typeof(bool)) s_canCutWhy = "MovementSystem.CanCut(IWalkability, Vector3, Vector3, Boolean, Single) not in this version";
+            else s_canCut = m.CreateDelegate<Func<IWalkability, Vector3, Vector3, bool, float, bool>>();
         }
         catch (Exception e)
         {
@@ -141,8 +141,7 @@ static class BlockReader
     static string P(Vector3 v) => string.Create(Inv, $"({v.X:0.#}, {v.Y:0.#}, {v.Z:0.#})");
 
     /// <summary>
-    /// The navmesh behind the world's walkability: the game wraps it in the internal <c>NavAdapter</c> (its <c>Navmesh</c> property, the same on
-    /// 0.33.0 to 0.38.1), read once by reflection; null on open terrain or another shape.
+    /// The navmesh behind the world's walkability: the game wraps it in the internal <c>NavAdapter</c> (its <c>Navmesh</c> property), read once by reflection; null on open terrain or another shape.
     /// </summary>
     internal static NavmeshWalkability? Unwrap(IWalkability walk)
     {
@@ -224,7 +223,8 @@ static class BlockReader
                 return null;
             }
             int cur = cap.Cursor - cap.WindowStart;
-            string Cut(int k) => k >= 0 && k < cap.Window.Length ? (canCut(walk, cap.At, cap.Window[k], 10f) ? "yes" : "NO") : "none";
+            // The finer test, which the game itself uses for a walker that has been blocked.
+            string Cut(int k) => k >= 0 && k < cap.Window.Length ? (canCut(walk, cap.At, cap.Window[k], true, 10f) ? "yes" : "NO") : "none";
             return $"can cut to the current waypoint {Cut(cur)}, to the previous {Cut(cur - 1)}";
         });
         Item("height gap", () =>
